@@ -1,0 +1,139 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<title>Guitar Tuner Prototype</title>
+<style>
+  body { font-family: system-ui, -apple-system, Arial; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100vh; margin:0; gap:10px; background:#f7f7f7; }
+  #note { font-size:72px; font-weight:700; }
+  #freq { font-size:20px; color:#333; }
+  #cents { font-size:16px; color:#666; }
+  #meter { width:320px; height:12px; background:#eee; border-radius:8px; position:relative; overflow:hidden; }
+  #needle { position:absolute; top:0; left:50%; width:2px; height:100%; background:#222; transform:translateX(-50%); transition: transform 0.06s linear; }
+  #status { font-size:13px; color:#888; margin-top:6px; }
+  button { padding:8px 12px; border-radius:6px; border:1px solid #ddd; background:white; cursor:pointer; }
+</style>
+</head>
+<body>
+  <div id="note">—</div>
+  <div id="freq">— Hz</div>
+  <div id="cents">— cents</div>
+  <div id="meter"><div id="needle"></div></div>
+  <div id="status">Click "Start" to enable mic & begin.</div>
+  <button id="startBtn">Start</button>
+
+<script>
+const noteEl = document.getElementById('note');
+const freqEl = document.getElementById('freq');
+const centsEl = document.getElementById('cents');
+const needle = document.getElementById('needle');
+const status = document.getElementById('status');
+const startBtn = document.getElementById('startBtn');
+
+const noteStrings = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+
+let audioCtx, analyser, bufferLen, dataArray;
+
+startBtn.onclick = async () => {
+  startBtn.disabled = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const source = audioCtx.createMediaStreamSource(stream);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 2048;             // buffer size
+    source.connect(analyser);
+    bufferLen = analyser.fftSize;
+    dataArray = new Float32Array(bufferLen);
+    status.textContent = 'Listening... pluck a string (standard E A D G B e).';
+    updatePitch();
+  } catch (e) {
+    console.error(e);
+    status.textContent = 'Microphone access denied or not available.';
+  }
+};
+
+function updatePitch() {
+  analyser.getFloatTimeDomainData(dataArray);
+  const freq = autoCorrelate(dataArray, audioCtx.sampleRate);
+  if (freq !== -1) {
+    const info = freqToNoteInfo(freq);
+    noteEl.textContent = info.name;
+    freqEl.textContent = freq.toFixed(2) + ' Hz';
+    centsEl.textContent = (info.cents >= 0 ? '+' : '') + info.cents + ' cents';
+    // move needle: cents mapped to -1..1 for +/-50 cents
+    const clamp = Math.max(-1, Math.min(1, info.cents / 50));
+    const px = clamp * 130; // 130px each side
+    needle.style.transform = `translateX(${px}px)`; 
+    // color in-tune
+    if (Math.abs(info.cents) <= 5) { needle.style.background = '#2ecc71'; } else { needle.style.background = '#333'; }
+  } else {
+    noteEl.textContent = '—';
+    freqEl.textContent = '— Hz';
+    centsEl.textContent = '— cents';
+    needle.style.transform = 'translateX(0px)';
+  }
+  requestAnimationFrame(updatePitch);
+}
+
+// AUTOCORRELATION PITCH DETECTION (works well for monophonic instruments)
+function autoCorrelate(buf, sampleRate) {
+  // Buffer is Float32Array of time domain samples (normalized -1..1)
+  const SIZE = buf.length;
+  let rms = 0;
+  for (let i=0;i<SIZE;i++) {
+    const val = buf[i];
+    rms += val*val;
+  }
+  rms = Math.sqrt(rms / SIZE);
+  if (rms < 0.01) return -1; // too quiet
+
+  // Remove DC offset by finding a window with significant amplitude
+  let r1 = 0, r2 = SIZE - 1, th = 0.2;
+  for (let i=0; i<SIZE/2; i++) {
+    if (Math.abs(buf[i]) < th) { r1 = i; break; }
+  }
+  for (let i=1; i<SIZE/2; i++) {
+    if (Math.abs(buf[SIZE - i]) < th) { r2 = SIZE - i; break; }
+  }
+  buf = buf.slice(r1, r2);
+  const newSize = buf.length;
+  if (newSize < 2) return -1;
+
+  // autocorrelation
+  const c = new Array(newSize).fill(0);
+  for (let i=0; i<newSize; i++) {
+    for (let j=0; j<newSize - i; j++) {
+      c[i] = c[i] + buf[j] * buf[j + i];
+    }
+  }
+
+  // find peak in c (skip d=0)
+  let d = 0;
+  while (c[d] > c[d+1]) d++;
+  let maxval = -1, maxpos = -1;
+  for (let i = d; i < newSize; i++) {
+    if (c[i] > maxval) { maxval = c[i]; maxpos = i; }
+  }
+  let T0 = maxpos;
+
+  // parabolic interpolation for better accuracy
+  const x1 = c[T0 - 1], x2 = c[T0], x3 = c[T0 + 1];
+  const a = (x1 + x3 - 2*x2) / 2;
+  const b = (x3 - x1) / 2;
+  if (a) T0 = T0 - b / (2 * a);
+
+  return sampleRate / T0;
+}
+
+// convert freq -> nearest note info
+function freqToNoteInfo(frequency) {
+  const noteNum = Math.round(12 * Math.log2(frequency / 440) + 69);
+  const noteFreq = 440 * Math.pow(2, (noteNum - 69) / 12);
+  const cents = Math.round(1200 * Math.log2(frequency / noteFreq));
+  const name = noteStrings[noteNum % 12] + (Math.floor(noteNum / 12) - 1);
+  return { noteNum, name, noteFreq, cents };
+}
+</script>
+</body>
+</html>
